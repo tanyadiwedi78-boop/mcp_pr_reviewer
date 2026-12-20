@@ -1,0 +1,18 @@
+[
+  {
+    "kind": "hypothesis",
+    "reason": "The two bodies are swapped: add subtracts and sub adds. Fixing sub first should cut the failures even though the target test still fails."
+  },
+  {
+    "kind": "patch",
+    "file": "calc.py",
+    "function": "sub",
+    "replacement": "def sub(a: int, b: int) -> int:\n    \"\"\"Return the difference of two numbers.\"\"\"\n    return a - b\n"
+  },
+  {
+    "kind": "patch",
+    "file": "calc.py",
+    "function": "add",
+    "replacement": "def add(a: int, b: int) -> int:\n    \"\"\"Return the sum of two numbers.\"\"\"\n    return a + b\n"
+  }
+]

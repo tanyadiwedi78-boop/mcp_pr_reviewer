@@ -192,3 +192,81 @@ Ask Claude:
 
 ---
 
+
+---
+
+## Repair agent (`repair_agent/`)
+
+A bounded repair loop that takes one failing test, writes a hypothesis before touching anything, replaces one whole function, proves the change by re-running the tests, and stops for a human before the patch is kept. It follows `architecture.md`, Phase 1 and the parts of Phase 2 that do not need a router.
+
+Nine files, one job each:
+
+| file | job |
+|------|-----|
+| `workspace.py` | copies the project to a scratch directory, keeps every path inside it |
+| `runner.py` | runs pytest, parses the counts, spots a syntax or import break |
+| `scorer.py` | decides PASS, CLOSER or WORSE for one attempt |
+| `slicer.py` | turns a traceback into the one function that failed plus about thirty lines |
+| `patch.py` | finds a function with `ast` and replaces it whole, refusing anything else |
+| `model.py` | one model interface with a local LFM, a free-tier cloud model and a scripted model behind it |
+| `guardrails.py` | the ceilings and the refusals |
+| `loop.py` | the loop itself |
+| `cli.py` | the way in |
+
+### The three verdicts
+
+Every attempt is compared with the best run so far.
+
+- **PASS**: nothing fails. The patch is shown and waits for a yes.
+- **CLOSER**: fewer failures, or more passing tests, or the same failures with a new pass. The patch **stays**, and the next attempt builds on it.
+- **WORSE**: more failures, a new syntax or import break, or no change at all. The patch is reverted.
+
+That is what makes the loop deterministic instead of just retrying: progress is kept even when the target test is still red, and anything that makes the suite worse is thrown away.
+
+### Context slicing
+
+The model is not given whole files. The loop reads the traceback, finds the function that failed, sends that function with about thirty lines around it, plus the failing test as read-only context, and caps the whole slice at 10,000 characters, roughly 2,500 tokens.
+
+### Two demos
+
+```bash
+python -m repair_agent.cli --project examples/broken_project --test tests/test_calc.py::test_add --script examples/proposals.json --yes
+```
+
+One bug, one patch, `status: fixed`, `attempt 1: PASS`.
+
+```bash
+python -m repair_agent.cli --project examples/closer_project --test tests/test_calc.py::test_add --script examples/proposals_closer.json --yes
+```
+
+Two bugs. The first patch fixes the one the target test does not cover, so the run prints `attempt 1: CLOSER` and keeps it; the second patch reaches `PASS`. This is the case the old loop could not express.
+
+### Model providers
+
+| provider | how it is chosen |
+|----------|------------------|
+| `scripted` | `--script file.json`, prepared proposals, used by the tests and both demos |
+| `local` | `--provider local`, a local LFM on `http://127.0.0.1:8080/v1`, llama.cpp or Ollama, no key |
+| `cloud` | `--provider cloud`, any free-tier chat-completions endpoint, configured from `REPAIR_CLOUD_BASE_URL`, `REPAIR_CLOUD_MODEL` and `REPAIR_CLOUD_API_KEY` |
+
+A model answers with one JSON object: `{"kind": "patch", "file": ..., "function": ..., "replacement": ...}`. Anything else is refused with the reason, never guessed at.
+
+### What it will not do
+
+- Edit a test file. `tests/`, `test_*.py`, `*_test.py` and `conftest.py` are refused before any write.
+- Patch before a hypothesis exists.
+- Loop forever. Three attempts, a step ceiling, and a repeated-patch check.
+- Touch your project. Everything happens in a copy.
+- Keep an unapproved patch.
+
+### Tests
+
+```bash
+python -m pytest -q
+```
+
+97 tests, all offline: a scripted model stands in for every provider, and no test needs a key, a token or the network.
+
+### Not built yet
+
+From `architecture.md`: the tiered provider router, the Pydantic patch contract, the branch and PR publisher, the Notion run-summary sync, the Docker sandbox, `traces.jsonl` telemetry and the 25-case eval benchmark. The loop, the scorer, the slicer, the guardrails and the model interface are the parts that exist.
