@@ -1,0 +1,12 @@
+[
+  {
+    "kind": "hypothesis",
+    "reason": "add subtracts instead of adding, so every assertion in test_calc is off by twice the second argument."
+  },
+  {
+    "kind": "patch",
+    "file": "calc.py",
+    "function": "add",
+    "replacement": "def add(a: int, b: int) -> int:\n    \"\"\"Return the sum of two numbers.\"\"\"\n    return a + b\n"
+  }
+]

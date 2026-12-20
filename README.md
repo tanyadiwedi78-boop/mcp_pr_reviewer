@@ -192,3 +192,62 @@ Ask Claude:
 
 ---
 
+
+## Repair agent (`repair_agent/`)
+
+A bounded repair loop that takes one failing test, writes a hypothesis before touching anything, replaces one whole function, proves the fix by re-running the tests, and stops for a human before the patch is kept.
+
+What it will not do:
+
+- It will not edit a test file. `tests/`, `test_*.py`, `*_test.py` and `conftest.py` are refused before any write.
+- It will not patch before a hypothesis exists. A patch proposed first is refused outright.
+- It will not loop forever. Three patch attempts, a step ceiling, and a repeated-patch check stop the run.
+- It will not touch your project. Every run copies the project to a temporary directory and works there; the original is never opened for writing.
+- It will not keep an unapproved patch. After the target test and the full suite pass, the diff is shown and the run waits for a yes; a no puts the file back.
+
+### Try it without a model or a key
+
+```bash
+python -m repair_agent.cli --project examples/broken_project --test tests/test_calc.py::test_add --script examples/proposals.json --yes
+```
+
+`examples/broken_project` holds a `calc.py` whose `add` subtracts. The run prints the diff, then `status: fixed`, and the repaired copy is left in the workspace path it prints.
+
+### Model providers
+
+The loop only ever sees one interface: prompt in, one JSON proposal out. Three implementations sit behind it.
+
+| provider | how it is chosen | what it is |
+|----------|------------------|------------|
+| `scripted` | `--script file.json` | prepared proposals, used by the tests and the demo, no model at all |
+| `local` | `--provider local` | a local LFM server on `http://127.0.0.1:8080/v1` by default, llama.cpp or Ollama, no key |
+| `cloud` | `--provider cloud` | any free-tier chat-completions endpoint, configured from the environment |
+
+The cloud provider reads `REPAIR_CLOUD_BASE_URL`, `REPAIR_CLOUD_MODEL` and `REPAIR_CLOUD_API_KEY`. Nothing is hardcoded to a vendor. The local provider reads `REPAIR_LOCAL_BASE_URL` and `REPAIR_LOCAL_MODEL` if you want a different address or model name.
+
+The model has to answer with one JSON object:
+
+```json
+{"kind": "patch", "file": "calc.py", "function": "add", "replacement": "def add(a: int, b: int) -> int:\n    return a + b\n"}
+```
+
+`kind` is `hypothesis`, `patch` or `stop`. A reply that is not one of those is refused with the reason, not guessed at.
+
+### Tool providers
+
+The loop asks its tools for four things: list the source files, read one, write one, and run pytest. Two implementations sit behind that interface.
+
+| provider | what it is |
+|----------|------------|
+| direct | in-process calls on the temporary copy. This is what the loop is debugged against and what every loop test uses. |
+| MCP | an MCP client that starts a server over stdio and calls `list_sources`, `read_file`, `write_file` and `run_tests` on it. |
+
+The MCP client is tested end to end: a fixture server in `tests/fixtures/repair_server.py` runs a real repair through the protocol, and the same client is pointed at `mcp_server.py` to prove the transport against this repository's own server. That server exposes `get_github_pr_diff` and `save_to_notion`, not the four repair tools, so pointing the loop at it reports the missing tools rather than pretending. Adding those four tools to `mcp_server.py` is the next step, not something this branch claims.
+
+### Tests
+
+```bash
+python -m pytest -q
+```
+
+The suite is offline. The scripted model stands in for every provider, the MCP tests start real server processes over stdio, and no test needs a key, a token or the network.

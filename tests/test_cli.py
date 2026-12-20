@@ -1,0 +1,43 @@
+import json
+
+from repair_agent.cli import main
+
+TARGET = "tests/test_calc.py::test_add"
+GOOD_PATCH = 'def add(a: int, b: int) -> int:\n    """Return the sum of two numbers."""\n    return a + b\n'
+
+
+def write_script(path, rows) -> str:
+    """Write a proposals file and return its path."""
+    path.write_text(json.dumps(rows), encoding="utf-8")
+    return str(path)
+
+
+def test_cli_returns_zero_on_a_fixed_run(sample_project, tmp_path, capsys):
+    script = write_script(
+        tmp_path / "script.json",
+        [
+            {"kind": "hypothesis", "reason": "add subtracts instead of adding"},
+            {"kind": "patch", "file": "calc.py", "function": "add", "replacement": GOOD_PATCH},
+        ],
+    )
+    code = main(["--project", str(sample_project), "--test", TARGET, "--script", script, "--yes"])
+    assert code == 0
+    assert "status: fixed" in capsys.readouterr().out
+
+
+def test_cli_returns_one_when_the_model_stops(sample_project, tmp_path):
+    script = write_script(
+        tmp_path / "script.json",
+        [
+            {"kind": "hypothesis", "reason": "add subtracts instead of adding"},
+            {"kind": "stop", "reason": "cannot see the cause"},
+        ],
+    )
+    code = main(["--project", str(sample_project), "--test", TARGET, "--script", script, "--yes"])
+    assert code == 1
+
+
+def test_cli_returns_two_for_a_missing_script(sample_project, tmp_path, capsys):
+    code = main(["--project", str(sample_project), "--test", TARGET, "--script", str(tmp_path / "missing.json")])
+    assert code == 2
+    assert "script not found" in capsys.readouterr().out
