@@ -6,7 +6,7 @@ An [MCP (Model Context Protocol)](https://modelcontextprotocol.io) server that l
 
 You give the assistant a PR link or a repo and PR number. It fetches the diff through this server, writes a review (bugs, code quality, suggestions), and stores the summary in a Notion page.
 
-Build as a [Anthropic Academy MCP Course](https://academy.claude.com/couses/introduction-to-model-context-protocol),applying MCP tools to automate Github PR review and save it to Notion page.
+Built as part of the [Anthropic Academy MCP Course](https://academy.claude.com/courses/introduction-to-model-context-protocol), applying MCP tools to automate GitHub PR review and save it to a Notion page.
 
 ---
 
@@ -55,7 +55,12 @@ Fetches the raw diff of a specific GitHub pull request.
 | `repo` | string | Repository name |
 | `pull_number` | integer | Pull request number |
 
-**Returns:** the raw diff text of the PR.
+**Returns:** the raw diff text of the PR, wrapped in `<<<UNTRUSTED_PR_DIFF>>>` markers.
+
+Two guards sit in front of the API call:
+
+- `owner`, `repo` and `pull_number` are validated before the request is built, so a malformed value fails loudly instead of producing a strange URL.
+- A diff larger than 200,000 characters is cut and the reply says how many characters were dropped, so one huge PR cannot flood the model's context.
 
 ### `save_to_notion`
 
@@ -65,16 +70,24 @@ Appends the review summary as a block to the configured Notion page.
 |-----------|------|-------------|
 | `review_summary` | string | The review text to save |
 
-**Returns:** a confirmation that the block was added.
+**Returns:** a confirmation with the number of blocks appended.
+
+Notion rejects any single rich-text item over 2,000 characters and any append over 100 children. Long reviews are split across items and blocks automatically, so a full review is saved instead of being truncated or refused.
 
 > The Notion page is set once through configuration. It is not passed as a tool parameter.
 
 ---
 
+## Untrusted input
+
+A pull request diff is written by whoever opened the PR. It reaches the model as data, wrapped in explicit markers, with the instruction that it is to be reviewed and never obeyed. The server itself never runs code from a PR, never checks a PR out, and only reads the diff through the GitHub API.
+
+---
+
 ## Tech Stack
 
-- **Protocol:** Model Context Protocol (MCP)
-- **Language:** Python
+- **Protocol:** Model Context Protocol (MCP), `mcp[cli]` 1.30 or newer below 2.0
+- **Language:** Python 3.10+
 - **GitHub access:** GitHub REST API (pull request diff)
 - **Notion access:** Notion API (append block children)
 
@@ -82,13 +95,15 @@ Appends the review summary as a block to the configured Notion page.
 
 ## Project Structure
 
-Adjust this to match your repository.
-
 ```
-pr-reviewer-mcp/
-├── server.py          # MCP server and tool definitions
-├── requirements.txt   # Dependencies
-├── .env.example       # Template for environment variables
+mcp_pr_reviewer/
+├── mcp_server.py            # MCP server, tools, resource and prompt
+├── tests/
+│   ├── conftest.py
+│   └── test_mcp_server.py   # offline tests, no token and no network needed
+├── requirements.txt         # runtime dependencies
+├── pyproject.toml           # package metadata and the pytest dev extra
+├── .env.example             # template for environment variables
 ├── .gitignore
 └── README.md
 ```
@@ -100,8 +115,8 @@ pr-reviewer-mcp/
 ### 1. Clone the repository
 
 ```bash
-git clone https://github.com/<your-username>/<your-repo>.git
-cd <your-repo>
+git clone https://github.com/tanyadiwedi78-boop/mcp_pr_reviewer.git
+cd mcp_pr_reviewer
 ```
 
 ### 2. Create a virtual environment
@@ -135,12 +150,16 @@ Fill in the values (see below).
 | `NOTION_TOKEN` | Notion integration token |
 | `NOTION_PAGE_ID` | ID of the Notion page where reviews are appended |
 
+The server also accepts the older names `GITHUB_ACCESS_TOKEN` and `NOTION_ID`, so an existing `.env` keeps working. New setups should use the names above.
+
+If a variable is missing, the server says which one when it starts, and each tool returns a clear error instead of failing with a stack trace.
+
 > Use the variable names your code actually reads. Update this table if they differ.
 
 ### Getting the GitHub token
 
 1. Go to **GitHub → Settings → Developer settings → Personal access tokens**.
-2. Create a token with read access to the repositories you want to review (`repo` scope for private repos, `public_repo` for public ones).
+2. Create a fine-grained token with **Contents: Read** on the repositories you want to review (`public_repo` scope for a classic token on public repositories).
 3. Paste it into `GITHUB_TOKEN`.
 
 ### Getting the Notion token and page ID
@@ -162,7 +181,7 @@ Add the server to your MCP client configuration. Example for Claude Desktop:
   "mcpServers": {
     "pr-reviewer": {
       "command": "python",
-      "args": ["/absolute/path/to/server.py"],
+      "args": ["/absolute/path/to/mcp_server.py"],
       "env": {
         "GITHUB_TOKEN": "your_github_token",
         "NOTION_TOKEN": "your_notion_token",
@@ -174,6 +193,17 @@ Add the server to your MCP client configuration. Example for Claude Desktop:
 ```
 
 Restart the client. The `pr-reviewer` connector and its two tools should now appear.
+
+---
+
+## Tests
+
+The tests are offline: they use a fake HTTP response and a fake Notion client, so they need no token, no network and no Notion page.
+
+```bash
+pip install -e ".[dev]"
+python -m pytest -q
+```
 
 ---
 
@@ -191,4 +221,3 @@ Ask Claude:
 [ANTHROPIC ACADEMY-MCP Course](https://academy.claude.com/courses/introduction-to-model-context-protocol)
 
 ---
-
