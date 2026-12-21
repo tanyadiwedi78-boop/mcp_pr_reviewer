@@ -4,7 +4,7 @@ from pathlib import Path
 
 from repair_agent.guardrails import Limits
 from repair_agent.loop import RepairReport, run_repair
-from repair_agent.model import Model, ScriptedModel, cloud_model, load_calls, local_lfm_model
+from repair_agent.model import Model, ScriptedModel, chat_model, load_calls
 
 
 def ask_approval(diff: str) -> bool:
@@ -28,10 +28,8 @@ def build_model(provider: str, script: str | None) -> Model:
         if not path.is_file():
             raise RuntimeError(f"script not found: {path}")
         return ScriptedModel(load_calls(json.loads(path.read_text(encoding="utf-8"))))
-    if provider == "local":
-        return local_lfm_model()
-    if provider == "cloud":
-        return cloud_model()
+    if provider == "chain":
+        return chat_model()
     raise RuntimeError(f"unknown provider: {provider}")
 
 
@@ -55,7 +53,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Repair one failing test in a copy of a project.")
     parser.add_argument("--project", required=True, help="project directory to copy and repair")
     parser.add_argument("--test", required=True, help="target test, for example tests/test_calc.py::test_add")
-    parser.add_argument("--provider", default="scripted", choices=("scripted", "local", "cloud"))
+    parser.add_argument("--provider", default="scripted", choices=("scripted", "chain"))
     parser.add_argument("--script", help="JSON file with the tool calls the scripted model returns")
     parser.add_argument("--yes", action="store_true", help="approve the patch without asking")
     args = parser.parse_args(argv)
@@ -68,6 +66,8 @@ def main(argv: list[str] | None = None) -> int:
     approve = approve_always if args.yes else ask_approval
     report = run_repair(Path(args.project), args.test, model, approve, Limits())
     print_report(report)
+    if getattr(model, "answered_by", ""):
+        print(f"answered by: {model.answered_by}")
     return 0 if report.status == "fixed" else 1
 
 

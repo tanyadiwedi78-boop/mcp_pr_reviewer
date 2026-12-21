@@ -1,27 +1,14 @@
 import pytest
 
+from repair_agent import client
 from repair_agent.model import (
+    ChatModel,
     ScriptedModel,
     ToolCall,
-    cloud_model,
-    extract_content,
+    chat_model,
     load_calls,
-    local_lfm_model,
     parse_call,
 )
-
-
-class FakeResponse:
-    """Stand-in for an HTTP response."""
-
-    def __init__(self, status_code: int, payload: dict, text: str = "") -> None:
-        self.status_code = status_code
-        self.payload = payload
-        self.text = text
-
-    def json(self) -> dict:
-        """Return the decoded body."""
-        return self.payload
 
 
 def test_parse_call_reads_a_read():
@@ -63,64 +50,34 @@ def test_parse_call_rejects_broken_json():
         parse_call('{"tool": "read_file", "path":}')
 
 
-def test_extract_content_reads_the_openai_shape():
-    assert extract_content({"choices": [{"message": {"content": "hello"}}]}) == "hello"
+def test_chat_model_parses_the_reply_and_names_the_provider():
+    providers = [client.openrouter("or-model")]
 
+    def transport(provider, prompt):
+        return 200, '{"choices": [{"message": {"content": "{\\"tool\\": \\"list_files\\"}"}}]}'
 
-def test_extract_content_reads_the_ollama_shape():
-    assert extract_content({"message": {"content": "hello"}}) == "hello"
-
-
-def test_extract_content_rejects_an_empty_reply():
-    with pytest.raises(ValueError, match="no assistant message"):
-        extract_content({"choices": []})
-
-
-def test_http_model_sends_the_prompt_and_parses_the_reply():
-    calls: list[dict] = []
-
-    def fake_post(url, json=None, headers=None, timeout=None):
-        calls.append({"url": url, "json": json, "headers": headers})
-        return FakeResponse(200, {"choices": [{"message": {"content": '{"tool": "list_files", "reason": "look"}'}}]})
-
-    model = local_lfm_model(base_url="http://127.0.0.1:9999/v1", model_name="lfm", post=fake_post)
+    model = ChatModel(providers=providers, transport=transport)
     call = model("please fix it")
     assert call.tool == "list_files"
-    assert calls[0]["url"] == "http://127.0.0.1:9999/v1/chat/completions"
-    assert calls[0]["json"]["messages"][0]["content"] == "please fix it"
-    assert "Authorization" not in calls[0]["headers"]
+    assert model.answered_by == "openrouter"
 
 
-def test_http_model_raises_on_a_bad_status():
-    def fake_post(url, json=None, headers=None, timeout=None):
-        return FakeResponse(429, {}, text="rate limited")
+def test_chat_model_fails_over_and_reports_who_answered():
+    providers = [client.openrouter("or-model"), client.groq("groq-model")]
 
-    with pytest.raises(RuntimeError, match="429"):
-        local_lfm_model(post=fake_post)("hello")
+    def transport(provider, prompt):
+        if provider.name == "openrouter":
+            return 429, "slow down"
+        return 200, '{"choices": [{"message": {"content": "{\\"tool\\": \\"run_tests\\"}"}}]}'
 
-
-def test_cloud_model_sends_the_api_key():
-    seen: list[dict] = []
-
-    def fake_post(url, json=None, headers=None, timeout=None):
-        seen.append(headers)
-        return FakeResponse(200, {"choices": [{"message": {"content": '{"tool": "list_files"}'}}]})
-
-    env = {"REPAIR_CLOUD_BASE_URL": "https://example.invalid/v1", "REPAIR_CLOUD_MODEL": "free", "REPAIR_CLOUD_API_KEY": "secret"}
-    cloud_model(env=env, post=fake_post)("hello")
-    assert seen[0]["Authorization"] == "Bearer secret"
+    model = ChatModel(providers=providers, transport=transport)
+    assert model("prompt").tool == "run_tests"
+    assert model.answered_by == "groq"
 
 
-def test_cloud_model_names_what_is_missing():
-    with pytest.raises(RuntimeError, match="REPAIR_CLOUD_BASE_URL"):
-        cloud_model(env={})
-
-
-def test_local_model_defaults_to_the_llama_cpp_port(monkeypatch):
-    monkeypatch.delenv("REPAIR_LOCAL_BASE_URL", raising=False)
-    monkeypatch.delenv("REPAIR_LOCAL_MODEL", raising=False)
-    model = local_lfm_model()
-    assert model.base_url == "http://127.0.0.1:8080/v1"
+def test_chat_model_reads_the_chain_from_the_environment():
+    model = chat_model({"OPENROUTER_API_KEY": "key", "REPAIR_OPENROUTER_MODEL": "or-model"})
+    assert [provider.name for provider in model.providers] == ["openrouter"]
 
 
 def test_scripted_model_returns_calls_in_order():

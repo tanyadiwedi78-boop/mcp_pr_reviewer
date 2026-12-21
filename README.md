@@ -208,7 +208,8 @@ Nine files, one job each:
 | `scorer.py` | decides PASS, CLOSER or WORSE for one attempt |
 | `slicer.py` | turns a traceback into the one function that failed plus about thirty lines |
 | `patch.py` | finds a function with `ast` and replaces it whole, refusing anything else |
-| `model.py` | one model interface with a local LFM, a free-tier cloud model and a scripted model behind it |
+| `model.py` | the tool-call contract, the scripted model, and the model the loop calls |
+| `client.py` | the one place that talks to a provider: OpenRouter, Groq, or a local server |
 | `guardrails.py` | the ceilings and the refusals |
 | `loop.py` | the loop itself |
 | `cli.py` | the way in |
@@ -260,11 +261,17 @@ Two bugs. The first patch fixes the one the target test does not cover, so the r
 
 ### Model providers
 
-| provider | how it is chosen |
-|----------|------------------|
-| `scripted` | `--script file.json`, prepared proposals, used by the tests and both demos |
-| `local` | `--provider local`, a local LFM on `http://127.0.0.1:8080/v1`, llama.cpp or Ollama, no key |
-| `cloud` | `--provider cloud`, any free-tier chat-completions endpoint, configured from `REPAIR_CLOUD_BASE_URL`, `REPAIR_CLOUD_MODEL` and `REPAIR_CLOUD_API_KEY` |
+Two ways in: `--provider scripted --script file.json` for the tests and both demos, and `--provider chain` for a real model.
+
+The chain lives in one file, `client.py`, in the same shape as the extraction client: one HTTP request per call, no SDK, no hidden retries. Providers are tried in order and the first answer wins.
+
+| order | provider | what it needs |
+|-------|----------|---------------|
+| 1 | OpenRouter | `OPENROUTER_API_KEY` and `REPAIR_OPENROUTER_MODEL` |
+| 2 | Groq | `GROQ_API_KEY` and `REPAIR_GROQ_MODEL` |
+| 3 | a local llama.cpp or Ollama server | `REPAIR_LOCAL_BASE_URL` and `REPAIR_LOCAL_MODEL` |
+
+A 429, a 5xx, a rejected key or a missing model moves to the next provider. A 400 stops at the provider that refused it, because a malformed request would fail everywhere. When nothing is configured, the run names the variables to set instead of guessing. Adding a provider is one builder function in `client.py` and one line in `providers_from_env`; nothing in the loop changes.
 
 A model answers with one JSON object per turn, which is one tool call: `{"tool": "read_file", "path": "calc.py", "reason": "..."}` or `{"tool": "propose_patch", "file": "calc.py", "function": "add", "replacement": "...", "reason": "..."}`. An unknown tool, a patch without a replacement, or a reply that is not JSON is refused with the reason, never guessed at.
 
