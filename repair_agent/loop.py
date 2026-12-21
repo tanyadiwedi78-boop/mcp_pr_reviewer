@@ -4,11 +4,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable
 
-from repair_agent import scorer
+from repair_agent import scorer, trace
 from repair_agent.guardrails import Budget, Limits, check_write
 from repair_agent.model import ToolCall
 from repair_agent.patch import replace_function
+from repair_agent.memory import RepoMemory, prompt_line, remember
 from repair_agent.prompt import build_prompt
+from repair_agent.session import Session
 from repair_agent.runner import TestResult, run_tests
 from repair_agent.slicer import build_slice
 from repair_agent.tools import Toolbox
@@ -72,8 +74,21 @@ def keep_transcript(transcript: list[str], line: str) -> None:
 
 
 def run_repair(*, source_project: Path, target_test: str, model: ModelFn,
-               approve: ApprovalFn, limits: Limits) -> RepairReport:
-    """Repair one failing test with a tool-calling model, and stop for approval before keeping the patch."""
+               approve: ApprovalFn, limits: Limits, session: Session | None = None,
+               memory: RepoMemory | None = None) -> RepairReport:
+    """Repair one failing test, and record the run when a session is given."""
+    result = repair(source_project=source_project, target_test=target_test, model=model,
+                    approve=approve, limits=limits, session=session, memory=memory)
+    trace.finished(session, result.status, result.reason)
+    if memory is not None:
+        remember(result, memory, target_test)
+    return result
+
+
+def repair(*, source_project: Path, target_test: str, model: ModelFn,
+           approve: ApprovalFn, limits: Limits, session: Session | None = None,
+           memory: RepoMemory | None = None) -> RepairReport:
+    """The run itself: one failing test, a tool-calling model, and a copy to work in."""
     workspace = copy_project(source_project, Path(tempfile.mkdtemp(prefix="repair-")) / "project")
     toolbox = Toolbox(root=workspace, target_test=target_test, timeout_seconds=limits.timeout_seconds)
     budget = Budget(limits=limits)
@@ -94,14 +109,22 @@ def run_repair(*, source_project: Path, target_test: str, model: ModelFn,
 
     while budget.steps < limits.max_steps:
         budget.spend_step()
-        prompt = build_prompt(hypothesis, context, failure, transcript, budget.steps, limits.max_steps)
+        memory_line = prompt_line(memory) if memory is not None else ""
+        prompt = build_prompt(hypothesis, context, failure, transcript, budget.steps,
+                              limits.max_steps, memory_line=memory_line)
         prompts.append(prompt)
-        call = model(prompt)
+        try:
+            call = model(prompt)
+        except RuntimeError as error:
+            return report("stopped", "the model failed: " + str(error), target_test,
+                          where, hypothesis, attempts, budget.steps, best.summary, kept_diff, prompts)
+        trace.model_call(session, budget.steps, call)
         if call.tool != "propose_patch":
             if call.reason.strip():
                 last_reason = call.reason.strip()
             outcome = toolbox.run(call)
             keep_transcript(transcript, call.tool + " -> " + str(outcome["text"]))
+            trace.tool_result(session, budget.steps, call.tool, str(outcome["text"]))
             continue
         if not hypothesis:
             hypothesis = last_reason
@@ -128,6 +151,7 @@ def run_repair(*, source_project: Path, target_test: str, model: ModelFn,
         state = scorer.verdict(best, suite_result)
         attempts.append(Attempt(len(attempts) + 1, call.file, call.function, state, suite_result.summary))
         keep_transcript(transcript, "propose_patch -> " + state + ": " + suite_result.summary)
+        trace.patch(session, attempts[-1])
 
         if state == scorer.WORSE:
             write_source(workspace, call.file, before)

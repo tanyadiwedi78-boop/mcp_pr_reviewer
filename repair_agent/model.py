@@ -41,6 +41,22 @@ class ScriptedModel:
         return self.calls.pop(0)
 
 
+class ReplayModel:
+    """A model that answers from a recording first, then asks the live model."""
+
+    def __init__(self, recorded: List[ToolCall], live: Model) -> None:
+        self.recorded = recorded
+        self.live = live
+        self.replayed = 0
+
+    def __call__(self, prompt: str) -> ToolCall:
+        """Return the next recorded call, or ask the live model once the recording runs out."""
+        if self.recorded:
+            self.replayed += 1
+            return self.recorded.pop(0)
+        return self.live(prompt)
+
+
 @dataclass
 class ChatModel:
     """The model the loop uses: one prompt in, one tool call out, whichever provider answered."""

@@ -15,10 +15,13 @@ Rules:
 
 
 def build_prompt(hypothesis: str, context: str, failure: TestResult,
-                 transcript: list[str], step: int, limit: int) -> str:
+                 transcript: list[str], step: int, limit: int,
+                 memory_line: str = "") -> str:
     """The whole world the model sees on one turn: the rules, the failure, the slice, the history."""
     parts = [TOOL_TEXT, ""]
     parts.append("Hypothesis so far: " + (hypothesis or "none yet, write one in the reason field"))
+    if memory_line:
+        parts.append(memory_line)
     parts.append("")
     parts.append("pytest output:")
     parts.append(failure.output)

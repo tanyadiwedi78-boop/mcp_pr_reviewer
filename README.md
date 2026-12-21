@@ -199,7 +199,7 @@ Ask Claude:
 
 A bounded repair loop that takes one failing test, writes a hypothesis before touching anything, replaces one whole function, proves the change by re-running the tests, and stops for a human before the patch is kept. The model is an LLM with four tools, called directly: no MCP, no router. It follows `architecture.md`, Phase 1 and the parts of Phase 2 that do not need a router.
 
-Nine files, one job each:
+Fifteen files, one job each:
 
 | file | job |
 |------|-----|
@@ -215,6 +215,10 @@ Nine files, one job each:
 | `cli.py` | the way in |
 | `prompt.py` | the one prompt, with the four tool shapes in it |
 | `tools.py` | the four tools the model may call |
+| `session.py` | one file per run, written as it happens |
+| `trace.py` | the four places the loop writes itself down |
+| `chat.py` | questions about a finished run, answered from its file |
+| `memory.py` | what the harness proved on this repo, kept between runs |
 
 ### Four tools, called directly
 
@@ -275,6 +279,36 @@ A 429, a 5xx, a rejected key or a missing model moves to the next provider. A 40
 
 A model answers with one JSON object per turn, which is one tool call: `{"tool": "read_file", "path": "calc.py", "reason": "..."}` or `{"tool": "propose_patch", "file": "calc.py", "function": "add", "replacement": "...", "reason": "..."}`. An unknown tool, a patch without a replacement, or a reply that is not JSON is refused with the reason, never guessed at.
 
+### A saved run, a chat over it, and repo memory
+
+Every run writes itself down as it happens, one JSONL file per run in `.repair/`:
+
+```bash
+python -m repair_agent.cli --project examples/broken_project --test tests/test_calc.py::test_add --script examples/proposals.json --yes
+```
+
+The last line of the output is `session: .repair/20261221T085325.jsonl`. It holds `run_started`, one `model_call` per step, one `tool_result` per read, one `patch` per attempt, and `finished`. Each line is written before the next step starts, so a run that dies still leaves its trace.
+
+Ask about that run without running anything again:
+
+```bash
+python -m repair_agent.cli --chat latest
+```
+
+It answers from the file: the attempts and their verdicts, the tools in order, the step count, the hypothesis, how the run ended. No model call, no project copy, no pytest.
+
+Replay it, then carry on with a live model when the recording runs out:
+
+```bash
+python -m repair_agent.cli --project examples/broken_project --test tests/test_calc.py::test_add --resume .repair/20261221T085325.jsonl --yes
+```
+
+`--resume` prints `replayed: 3 calls`. With no `--provider chain` and no `--script` it refuses to invent a fourth step instead of guessing.
+
+Repo memory is the narrow part: only what the harness proved. A `fixed` report with at least one attempt writes the function that was fixed and the target test into `.repair/memory/<key>.json`, keyed by the project path. The next run on that project gets one line in its prompt, `Fixed here before: add in calc.py`. The model's own claim about what it learned is never written.
+
+`--session-dir` and `--memory-dir` move both somewhere else. `.repair/` is git-ignored.
+
 ### What it will not do
 
 - Edit a test file. It may read them; `tests/`, `test_*.py`, `*_test.py` and `conftest.py` are refused before any write.
@@ -289,8 +323,8 @@ A model answers with one JSON object per turn, which is one tool call: `{"tool":
 python -m pytest -q
 ```
 
-97 tests, all offline: a scripted model stands in for every provider, and no test needs a key, a token or the network.
+141 tests, all offline: a scripted model stands in for every provider, and no test needs a key, a token or the network.
 
 ### Not built yet
 
-From `architecture.md`: the tiered provider router, the Pydantic patch contract, the branch and PR publisher, the Notion run-summary sync, the Docker sandbox, `traces.jsonl` telemetry and the 25-case eval benchmark. The MCP server wrapper is dropped by her decision: the agent calls its tools directly and `mcp_server.py` stays the PR-review server only. The loop, the four tools, the scorer, the slicer, the guardrails and the model interface are the parts that exist.
+From `architecture.md`: the tiered provider router, the Pydantic patch contract, the branch and PR publisher, the Notion run-summary sync, the Docker sandbox and the 25-case eval benchmark. Telemetry is partly covered by the per-run session files. The MCP server wrapper is dropped by her decision: the agent calls its tools directly and `mcp_server.py` stays the PR-review server only. The loop, the four tools, the scorer, the slicer, the guardrails and the model interface are the parts that exist.
