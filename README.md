@@ -197,7 +197,7 @@ Ask Claude:
 
 ## Repair agent (`repair_agent/`)
 
-A bounded repair loop that takes one failing test, writes a hypothesis before touching anything, replaces one whole function, proves the change by re-running the tests, and stops for a human before the patch is kept. It follows `architecture.md`, Phase 1 and the parts of Phase 2 that do not need a router.
+A bounded repair loop that takes one failing test, writes a hypothesis before touching anything, replaces one whole function, proves the change by re-running the tests, and stops for a human before the patch is kept. The model is an LLM with four tools, called directly: no MCP, no router. It follows `architecture.md`, Phase 1 and the parts of Phase 2 that do not need a router.
 
 Nine files, one job each:
 
@@ -212,6 +212,23 @@ Nine files, one job each:
 | `guardrails.py` | the ceilings and the refusals |
 | `loop.py` | the loop itself |
 | `cli.py` | the way in |
+| `prompt.py` | the one prompt, with the four tool shapes in it |
+| `tools.py` | the four tools the model may call |
+
+### Four tools, called directly
+
+The model never edits anything itself. Each turn it returns one JSON tool call:
+
+| tool | what it does |
+|------|--------------|
+| `list_files` | every Python file in the copy, with the test files marked read only |
+| `read_file` | one file, cut at 20,000 characters |
+| `run_tests` | the target test, or the whole suite |
+| `propose_patch` | one whole-function replacement, which code applies |
+
+The first three can be called as often as the model likes inside the step ceiling. `propose_patch` is the one that changes anything, and it only takes effect when the code applies it, after validation and after her approval. A patch proposed before a hypothesis is in the transcript is refused, and the hypothesis is the reason the model gives on its last read call before the first patch.
+
+The loop is a tool loop, not a fixed sequence: read, run, think, patch, re-run, and either keep, revert, or stop.
 
 ### The three verdicts
 
@@ -249,13 +266,13 @@ Two bugs. The first patch fixes the one the target test does not cover, so the r
 | `local` | `--provider local`, a local LFM on `http://127.0.0.1:8080/v1`, llama.cpp or Ollama, no key |
 | `cloud` | `--provider cloud`, any free-tier chat-completions endpoint, configured from `REPAIR_CLOUD_BASE_URL`, `REPAIR_CLOUD_MODEL` and `REPAIR_CLOUD_API_KEY` |
 
-A model answers with one JSON object: `{"kind": "patch", "file": ..., "function": ..., "replacement": ...}`. Anything else is refused with the reason, never guessed at.
+A model answers with one JSON object per turn, which is one tool call: `{"tool": "read_file", "path": "calc.py", "reason": "..."}` or `{"tool": "propose_patch", "file": "calc.py", "function": "add", "replacement": "...", "reason": "..."}`. An unknown tool, a patch without a replacement, or a reply that is not JSON is refused with the reason, never guessed at.
 
 ### What it will not do
 
-- Edit a test file. `tests/`, `test_*.py`, `*_test.py` and `conftest.py` are refused before any write.
+- Edit a test file. It may read them; `tests/`, `test_*.py`, `*_test.py` and `conftest.py` are refused before any write.
 - Patch before a hypothesis exists.
-- Loop forever. Three attempts, a step ceiling, and a repeated-patch check.
+- Loop forever. Three patch attempts, a step ceiling on every tool call, and a repeated-patch check.
 - Touch your project. Everything happens in a copy.
 - Keep an unapproved patch.
 
@@ -269,4 +286,4 @@ python -m pytest -q
 
 ### Not built yet
 
-From `architecture.md`: the tiered provider router, the Pydantic patch contract, the branch and PR publisher, the Notion run-summary sync, the Docker sandbox, `traces.jsonl` telemetry and the 25-case eval benchmark. The loop, the scorer, the slicer, the guardrails and the model interface are the parts that exist.
+From `architecture.md`: the tiered provider router, the Pydantic patch contract, the branch and PR publisher, the Notion run-summary sync, the Docker sandbox, `traces.jsonl` telemetry and the 25-case eval benchmark. The MCP server wrapper is dropped by her decision: the agent calls its tools directly and `mcp_server.py` stays the PR-review server only. The loop, the four tools, the scorer, the slicer, the guardrails and the model interface are the parts that exist.

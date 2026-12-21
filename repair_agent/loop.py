@@ -6,15 +6,17 @@ from typing import Callable
 
 from repair_agent import scorer
 from repair_agent.guardrails import Budget, Limits, check_write
-from repair_agent.model import Proposal
+from repair_agent.model import ToolCall
 from repair_agent.patch import replace_function
+from repair_agent.prompt import build_prompt
 from repair_agent.runner import TestResult, run_tests
 from repair_agent.slicer import build_slice
-from repair_agent.workspace import copy_project, read_source, source_files, write_source
+from repair_agent.tools import Toolbox
+from repair_agent.workspace import copy_project, read_source, write_source
 
-ModelFn = Callable[[str], Proposal]
+ModelFn = Callable[[str], ToolCall]
 ApprovalFn = Callable[[str], bool]
-
+MAX_TRANSCRIPT_CHARS = 6000
 
 @dataclass
 class Attempt:
@@ -36,32 +38,11 @@ class RepairReport:
     target_test: str
     hypothesis: str = ""
     attempts: list[Attempt] = field(default_factory=list)
+    steps: int = 0
     evidence: str = ""
     diff: str = ""
     workspace: str = ""
     prompts: list[str] = field(default_factory=list)
-
-
-def hypothesis_prompt(sources: list[str], failure: TestResult) -> str:
-    """Ask for a hypothesis before any edit."""
-    listing = "\n".join(sources)
-    return (
-        "One test fails in this project. Write a hypothesis for the cause before any edit.\n"
-        "Answer with kind='hypothesis' and the hypothesis in 'reason'.\n\n"
-        f"Python files:\n{listing}\n\n"
-        f"pytest output:\n{failure.output}\n"
-    )
-
-
-def patch_prompt(hypothesis: str, context: str, failure: TestResult, last_state: str) -> str:
-    """Ask for one whole-function replacement, with only the sliced context."""
-    lines = [f"Hypothesis: {hypothesis}", ""]
-    if last_state:
-        lines.append(f"Last attempt: {last_state} ({scorer.explain(last_state)})")
-        lines.append("")
-    lines.extend([f"pytest output:\n{failure.output}", "", "Relevant source:", context, ""])
-    lines.extend(["Answer with kind='patch', the file, the function and a replacement holding the whole function.", "Tests may not be edited."])
-    return "\n".join(lines)
 
 
 def unified_diff(relative: str, before: str, after: str) -> str:
@@ -75,80 +56,98 @@ def unified_diff(relative: str, before: str, after: str) -> str:
     return "".join(lines)
 
 
-def report(status: str, reason: str, target_test: str, workspace: str, hypothesis: str = "", attempts: list[Attempt] | None = None, evidence: str = "", diff: str = "", prompts: list[str] | None = None) -> RepairReport:
+def report(status: str, reason: str, target_test: str, workspace: str, hypothesis: str = "",
+           attempts: list[Attempt] | None = None, steps: int = 0, evidence: str = "",
+           diff: str = "", prompts: list[str] | None = None) -> RepairReport:
     """Assemble the report a run hands back."""
-    return RepairReport(status, reason, target_test, hypothesis, attempts or [], evidence, diff, workspace, prompts or [])
+    return RepairReport(status, reason, target_test, hypothesis, attempts or [], steps,
+                        evidence, diff, workspace, prompts or [])
 
 
-def run_repair(source_project: Path, target_test: str, model: ModelFn, approve: ApprovalFn, limits: Limits) -> RepairReport:
-    """Repair one failing test in a scratch copy and stop for approval before keeping the patch."""
+def keep_transcript(transcript: list[str], line: str) -> None:
+    """Add one tool result to the history and keep the history short."""
+    transcript.append(line[:MAX_TRANSCRIPT_CHARS])
+    while len(transcript) > 12:
+        transcript.pop(0)
+
+
+def run_repair(source_project: Path, target_test: str, model: ModelFn,
+               approve: ApprovalFn, limits: Limits) -> RepairReport:
+    """Repair one failing test with a tool-calling model, and stop for approval before keeping the patch."""
     workspace = copy_project(source_project, Path(tempfile.mkdtemp(prefix="repair-")) / "project")
+    toolbox = Toolbox(root=workspace, target_test=target_test, timeout_seconds=limits.timeout_seconds)
     budget = Budget(limits=limits)
     prompts: list[str] = []
     attempts: list[Attempt] = []
+    transcript: list[str] = []
     where = str(workspace)
     hypothesis = ""
+    last_reason = ""
     kept_diff = ""
 
     baseline_target = run_tests(workspace, target_test, limits.timeout_seconds)
     if baseline_target.ok:
         return report("stopped", "the target test already passes", target_test, where)
     best = run_tests(workspace, "", limits.timeout_seconds)
-
-    budget.spend_step()
-    prompt = hypothesis_prompt(source_files(workspace), baseline_target)
-    prompts.append(prompt)
-    first = model(prompt)
-    if first.kind != "hypothesis":
-        return report("refused", f"the model tried to act ({first.kind}) before writing a hypothesis", target_test, where, prompts=prompts)
-    hypothesis = first.reason.strip()
-    if not hypothesis:
-        return report("refused", "the hypothesis was empty, so no edit is allowed", target_test, where, prompts=prompts)
-
     failure = baseline_target
-    last_state = ""
-    while budget.attempts < limits.max_attempts:
-        budget.spend_attempt()
-        context = build_slice(failure.output, workspace)
-        prompt = patch_prompt(hypothesis, context.text, failure, last_state)
-        prompts.append(prompt)
-        proposal = model(prompt)
-        if proposal.kind == "stop":
-            return report("stopped", proposal.reason or "the model stopped without a patch", target_test, where, hypothesis, attempts, best.summary, kept_diff, prompts)
-        if proposal.kind != "patch":
-            return report("refused", f"expected a patch, got {proposal.kind!r}", target_test, where, hypothesis, attempts, best.summary, kept_diff, prompts)
-        try:
-            check_write(proposal.file)
-        except ValueError as error:
-            return report("refused", str(error), target_test, where, hypothesis, attempts, best.summary, kept_diff, prompts)
-        try:
-            budget.remember_patch(f"{proposal.file}::{proposal.function}::{proposal.replacement}")
-            before = read_source(workspace, proposal.file)
-            after = replace_function(before, proposal.function, proposal.replacement)
-        except (ValueError, RuntimeError) as error:
-            return report("stopped", str(error), target_test, where, hypothesis, attempts, best.summary, kept_diff, prompts)
+    context = build_slice(failure.output, workspace).text
 
-        write_source(workspace, proposal.file, after)
+    while budget.steps < limits.max_steps:
+        budget.spend_step()
+        prompt = build_prompt(hypothesis, context, failure, transcript, budget.steps, limits.max_steps)
+        prompts.append(prompt)
+        call = model(prompt)
+        if call.tool != "propose_patch":
+            if call.reason.strip():
+                last_reason = call.reason.strip()
+            outcome = toolbox.run(call)
+            keep_transcript(transcript, call.tool + " -> " + str(outcome["text"]))
+            continue
+        if not hypothesis:
+            hypothesis = last_reason
+        if not hypothesis:
+            return report("refused", "a patch was proposed before a hypothesis was written",
+                          target_test, where, prompts=prompts, steps=budget.steps)
+        try:
+            check_write(call.file)
+        except ValueError as error:
+            return report("refused", str(error), target_test, where, hypothesis, attempts,
+                          budget.steps, best.summary, kept_diff, prompts)
+        try:
+            budget.spend_attempt()
+            budget.remember_patch(f"{call.file}::{call.function}::{call.replacement}")
+            before = read_source(workspace, call.file)
+            after = replace_function(before, call.function, call.replacement)
+        except (ValueError, RuntimeError) as error:
+            return report("stopped", str(error), target_test, where, hypothesis, attempts,
+                          budget.steps, best.summary, kept_diff, prompts)
+
+        write_source(workspace, call.file, after)
         target_result = run_tests(workspace, target_test, limits.timeout_seconds)
         suite_result = run_tests(workspace, "", limits.timeout_seconds)
         state = scorer.verdict(best, suite_result)
-        attempts.append(Attempt(len(attempts) + 1, proposal.file, proposal.function, state, suite_result.summary))
-        last_state = state
+        attempts.append(Attempt(len(attempts) + 1, call.file, call.function, state, suite_result.summary))
+        keep_transcript(transcript, "propose_patch -> " + state + ": " + suite_result.summary)
 
         if state == scorer.WORSE:
-            write_source(workspace, proposal.file, before)
+            write_source(workspace, call.file, before)
             failure = suite_result
+            context = build_slice(failure.output, workspace).text
             continue
-
         best = suite_result
         failure = target_result
-        kept_diff = unified_diff(proposal.file, before, after)
+        kept_diff = unified_diff(call.file, before, after)
         if state == scorer.CLOSER:
             continue
-
         if not approve(kept_diff):
-            write_source(workspace, proposal.file, before)
-            return report("stopped", "the patch was not approved, so the workspace was put back", target_test, where, hypothesis, attempts, suite_result.summary, kept_diff, prompts)
-        return report("fixed", "the target test passes and the full suite passes", target_test, where, hypothesis, attempts, suite_result.summary, kept_diff, prompts)
+            write_source(workspace, call.file, before)
+            return report("stopped", "the patch was not approved, so the workspace was put back",
+                          target_test, where, hypothesis, attempts, budget.steps,
+                          suite_result.summary, kept_diff, prompts)
+        return report("fixed", "the target test passes and the full suite passes", target_test,
+                      where, hypothesis, attempts, budget.steps, suite_result.summary,
+                      kept_diff, prompts)
 
-    return report("stopped", f"no patch passed the suite in {limits.max_attempts} attempts", target_test, where, hypothesis, attempts, best.summary, kept_diff, prompts)
+    return report("stopped", f"the step limit of {limits.max_steps} was reached before the suite passed",
+                  target_test, where, hypothesis, attempts, budget.steps, best.summary,
+                  kept_diff, prompts)

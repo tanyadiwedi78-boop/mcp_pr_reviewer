@@ -3,59 +3,63 @@ import os
 from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Protocol
 
-VALID_KINDS = ("hypothesis", "patch", "stop")
+TOOL_NAMES = ("list_files", "read_file", "run_tests", "propose_patch")
 
 
 @dataclass(frozen=True)
-class Proposal:
-    """One thing the model wants the loop to do next."""
+class ToolCall:
+    """One tool the model asked for, with the reason it gave for asking."""
 
-    kind: str
+    tool: str
     reason: str = ""
+    path: str = ""
+    target: str = ""
     file: str = ""
     function: str = ""
     replacement: str = ""
 
 
 class Model(Protocol):
-    """What the loop needs from any model: a prompt in, one proposal out."""
+    """What the loop needs from any model: a prompt in, one tool call out."""
 
-    def __call__(self, prompt: str) -> Proposal: ...
+    def __call__(self, prompt: str) -> ToolCall: ...
 
 
 class ScriptedModel:
-    """A model that returns prepared proposals in order."""
+    """A model that returns prepared tool calls in order."""
 
-    def __init__(self, proposals: list[Proposal]) -> None:
-        self.proposals = proposals
+    def __init__(self, calls: list[ToolCall]) -> None:
+        self.calls = calls
         self.prompts: list[str] = []
 
-    def __call__(self, prompt: str) -> Proposal:
-        """Record the prompt and return the next prepared proposal."""
+    def __call__(self, prompt: str) -> ToolCall:
+        """Record the prompt and return the next prepared call."""
         self.prompts.append(prompt)
-        if not self.proposals:
-            raise RuntimeError("the scripted model ran out of proposals")
-        return self.proposals.pop(0)
+        if not self.calls:
+            raise RuntimeError("the scripted model ran out of calls")
+        return self.calls.pop(0)
 
 
-def load_proposals(rows: list[dict]) -> list[Proposal]:
-    """Turn plain dictionaries from a JSON file into proposals."""
-    proposals: list[Proposal] = []
+def load_calls(rows: list[dict]) -> list[ToolCall]:
+    """Turn plain dictionaries from a JSON file into tool calls."""
+    calls: list[ToolCall] = []
     for row in rows:
-        proposals.append(
-            Proposal(
-                kind=str(row.get("kind", "")),
+        calls.append(
+            ToolCall(
+                tool=str(row.get("tool", "")),
                 reason=str(row.get("reason", "")),
+                path=str(row.get("path", "")),
+                target=str(row.get("target", "")),
                 file=str(row.get("file", "")),
                 function=str(row.get("function", "")),
                 replacement=str(row.get("replacement", "")),
             )
         )
-    return proposals
+    return calls
 
 
-def parse_proposal(text: str) -> Proposal:
-    """Read one JSON proposal out of a model reply."""
+def parse_call(text: str) -> ToolCall:
+    """Read one JSON tool call out of a model reply."""
     start = text.find("{")
     end = text.rfind("}")
     if start < 0 or end <= start:
@@ -64,19 +68,23 @@ def parse_proposal(text: str) -> Proposal:
         payload = json.loads(text[start:end + 1])
     except json.JSONDecodeError as error:
         raise ValueError(f"the reply is not valid JSON: {error}") from error
-    kind = str(payload.get("kind", ""))
-    if kind not in VALID_KINDS:
-        raise ValueError(f"kind must be one of {VALID_KINDS}, got {kind!r}")
-    proposal = Proposal(
-        kind=kind,
+    tool = str(payload.get("tool", ""))
+    if tool not in TOOL_NAMES:
+        raise ValueError(f"tool must be one of {TOOL_NAMES}, got {tool!r}")
+    call = ToolCall(
+        tool=tool,
         reason=str(payload.get("reason", "")),
+        path=str(payload.get("path", "")),
+        target=str(payload.get("target", "")),
         file=str(payload.get("file", "")),
         function=str(payload.get("function", "")),
         replacement=str(payload.get("replacement", "")),
     )
-    if kind == "patch" and not (proposal.file and proposal.function and proposal.replacement):
-        raise ValueError("a patch needs file, function and replacement")
-    return proposal
+    if tool == "read_file" and not call.path:
+        raise ValueError("read_file needs a path")
+    if tool == "propose_patch" and not (call.file and call.function and call.replacement):
+        raise ValueError("propose_patch needs file, function and replacement")
+    return call
 
 
 def extract_content(payload: dict[str, Any]) -> str:
@@ -110,8 +118,8 @@ class HttpChatModel:
 
             self.post = requests.post
 
-    def __call__(self, prompt: str) -> Proposal:
-        """Send the prompt and parse one proposal from the reply."""
+    def __call__(self, prompt: str) -> ToolCall:
+        """Send the prompt and parse one tool call from the reply."""
         url = self.base_url.rstrip("/") + "/chat/completions"
         headers = {"Content-Type": "application/json"}
         if self.api_key:
@@ -120,7 +128,7 @@ class HttpChatModel:
         response = self.post(url, json=body, headers=headers, timeout=self.timeout_seconds)
         if response.status_code != 200:
             raise RuntimeError(f"{self.model_name} returned {response.status_code}: {response.text[:300]}")
-        return parse_proposal(extract_content(response.json()))
+        return parse_call(extract_content(response.json()))
 
 
 def local_lfm_model(base_url: str | None = None, model_name: str | None = None, post: Callable[..., Any] | None = None) -> HttpChatModel:

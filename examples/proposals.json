@@ -1,12 +1,18 @@
 [
   {
-    "kind": "hypothesis",
+    "tool": "list_files",
+    "reason": "See what the project holds before reading anything."
+  },
+  {
+    "tool": "read_file",
+    "path": "calc.py",
     "reason": "add subtracts instead of adding, so the assertion is off by twice the second argument."
   },
   {
-    "kind": "patch",
+    "tool": "propose_patch",
     "file": "calc.py",
     "function": "add",
-    "replacement": "def add(a: int, b: int) -> int:\n    \"\"\"Return the sum of two numbers.\"\"\"\n    return a + b\n"
+    "replacement": "def add(a: int, b: int) -> int:\n    \"\"\"Return the sum of two numbers.\"\"\"\n    return a + b\n",
+    "reason": "add subtracts instead of adding, so the assertion is off by twice the second argument."
   }
 ]

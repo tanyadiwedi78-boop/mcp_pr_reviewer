@@ -87,6 +87,12 @@ The **Autonomous Self-Healing PR-Patching Agent** is a deterministic, multi-prov
 ### Phase 3: Production Integration Layer (MCP Server & Automated GitHub Delivery)
 **Scope:** Transforms the local CLI script into an interoperable production developer tool.
 
+> **Status, 2026-12-21: the MCP line is dropped by her decision.** The repair agent is not
+> MCP-based. It is an LLM with four tools called directly (`list_files`, `read_file`,
+> `run_tests`, `propose_patch`), and `mcp_server.py` stays the PR-review server only. Read
+> this phase as the PR-review server plus the direct-tool agent; the rest of it, the branch
+> and PR publisher and the Notion sync, is still planned.
+
 #### Architecture Flow
 ```text
 [Trigger: CLI / Cursor IDE / GitHub Webhook]

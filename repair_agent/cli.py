@@ -4,7 +4,7 @@ from pathlib import Path
 
 from repair_agent.guardrails import Limits
 from repair_agent.loop import RepairReport, run_repair
-from repair_agent.model import Model, ScriptedModel, cloud_model, load_proposals, local_lfm_model
+from repair_agent.model import Model, ScriptedModel, cloud_model, load_calls, local_lfm_model
 
 
 def ask_approval(diff: str) -> bool:
@@ -27,7 +27,7 @@ def build_model(provider: str, script: str | None) -> Model:
         path = Path(script)
         if not path.is_file():
             raise RuntimeError(f"script not found: {path}")
-        return ScriptedModel(load_proposals(json.loads(path.read_text(encoding="utf-8"))))
+        return ScriptedModel(load_calls(json.loads(path.read_text(encoding="utf-8"))))
     if provider == "local":
         return local_lfm_model()
     if provider == "cloud":
@@ -39,6 +39,7 @@ def print_report(report: RepairReport) -> None:
     """Print the run in plain lines."""
     print(f"status: {report.status}")
     print(f"reason: {report.reason}")
+    print(f"steps: {report.steps}")
     for attempt in report.attempts:
         print(f"attempt {attempt.number}: {attempt.state}, {attempt.function} in {attempt.file}, {attempt.summary}")
     if report.hypothesis:
@@ -55,7 +56,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--project", required=True, help="project directory to copy and repair")
     parser.add_argument("--test", required=True, help="target test, for example tests/test_calc.py::test_add")
     parser.add_argument("--provider", default="scripted", choices=("scripted", "local", "cloud"))
-    parser.add_argument("--script", help="JSON file with the proposals the scripted model returns")
+    parser.add_argument("--script", help="JSON file with the tool calls the scripted model returns")
     parser.add_argument("--yes", action="store_true", help="approve the patch without asking")
     args = parser.parse_args(argv)
 
