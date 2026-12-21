@@ -77,8 +77,11 @@ def run_tests(root: Path, target: str, timeout_seconds: int) -> TestResult:
             env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
         )
     except subprocess.TimeoutExpired:
-        return TestResult(returncode=124, passed=0, failed=0, errors=1, summary="timed out", output=f"pytest did not finish within {timeout_seconds} seconds")
+        message = f"pytest did not finish within {timeout_seconds} seconds"
+        return TestResult(returncode=124, passed=0, failed=0, errors=1,
+                          summary="timed out", output=message)
     output = (completed.stdout or "") + (completed.stderr or "")
     trimmed = output[-MAX_OUTPUT_CHARS:]
     passed, failed, errors, summary = parse_counts(trimmed)
-    return TestResult(returncode=completed.returncode, passed=passed, failed=failed, errors=errors, summary=summary, output=trimmed)
+    return TestResult(returncode=completed.returncode, passed=passed, failed=failed,
+                      errors=errors, summary=summary, output=trimmed)

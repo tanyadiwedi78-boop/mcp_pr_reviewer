@@ -33,7 +33,8 @@ def approve_none(diff):
 def run(project, calls, approve=approve_all, limits=None):
     """Run one repair with a scripted sequence of tool calls."""
     model = ScriptedModel(list(calls))
-    return run_repair(project, TARGET, model, approve, limits or Limits(max_attempts=3, timeout_seconds=60))
+    return run_repair(source_project=project, target_test=TARGET, model=model,
+                      approve=approve, limits=limits or Limits(max_attempts=3, timeout_seconds=60))
 
 
 def test_a_patch_after_a_read_fixes_the_test(sample_project):
@@ -50,19 +51,22 @@ def test_the_hypothesis_comes_from_the_last_read(sample_project):
 
 def test_the_read_result_reaches_the_next_prompt(sample_project):
     model = ScriptedModel([read(), patch(GOOD_ADD)])
-    run_repair(sample_project, TARGET, model, approve_all, Limits(max_attempts=2, timeout_seconds=60))
+    run_repair(source_project=sample_project, target_test=TARGET, model=model,
+               approve=approve_all, limits=Limits(max_attempts=2, timeout_seconds=60))
     assert "return a - b" in model.prompts[1]
 
 
 def test_list_files_reaches_the_next_prompt(sample_project):
     model = ScriptedModel([ToolCall(tool="list_files", reason=HYPOTHESIS), patch(GOOD_ADD)])
-    run_repair(sample_project, TARGET, model, approve_all, Limits(max_attempts=2, timeout_seconds=60))
+    run_repair(source_project=sample_project, target_test=TARGET, model=model,
+               approve=approve_all, limits=Limits(max_attempts=2, timeout_seconds=60))
     assert "tests/test_calc.py" in model.prompts[1]
 
 
 def test_run_tests_can_be_called_by_the_model(sample_project):
     model = ScriptedModel([ToolCall(tool="run_tests", reason=HYPOTHESIS), patch(GOOD_ADD)])
-    run_repair(sample_project, TARGET, model, approve_all, Limits(max_attempts=2, timeout_seconds=60))
+    run_repair(source_project=sample_project, target_test=TARGET, model=model,
+               approve=approve_all, limits=Limits(max_attempts=2, timeout_seconds=60))
     assert "1 failed" in model.prompts[1]
 
 

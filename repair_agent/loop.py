@@ -71,7 +71,7 @@ def keep_transcript(transcript: list[str], line: str) -> None:
         transcript.pop(0)
 
 
-def run_repair(source_project: Path, target_test: str, model: ModelFn,
+def run_repair(*, source_project: Path, target_test: str, model: ModelFn,
                approve: ApprovalFn, limits: Limits) -> RepairReport:
     """Repair one failing test with a tool-calling model, and stop for approval before keeping the patch."""
     workspace = copy_project(source_project, Path(tempfile.mkdtemp(prefix="repair-")) / "project")

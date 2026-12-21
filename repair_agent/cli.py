@@ -39,7 +39,9 @@ def print_report(report: RepairReport) -> None:
     print(f"reason: {report.reason}")
     print(f"steps: {report.steps}")
     for attempt in report.attempts:
-        print(f"attempt {attempt.number}: {attempt.state}, {attempt.function} in {attempt.file}, {attempt.summary}")
+        line = f"attempt {attempt.number}: {attempt.state}"
+        line += f", {attempt.function} in {attempt.file}"
+        print(line + ", " + attempt.summary)
     if report.hypothesis:
         print(f"hypothesis: {report.hypothesis}")
     if report.evidence:
@@ -64,7 +66,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"configuration error: {error}")
         return 2
     approve = approve_always if args.yes else ask_approval
-    report = run_repair(Path(args.project), args.test, model, approve, Limits())
+    report = run_repair(source_project=Path(args.project), target_test=args.test,
+                        model=model, approve=approve, limits=Limits())
     print_report(report)
     if getattr(model, "answered_by", ""):
         print(f"answered by: {model.answered_by}")

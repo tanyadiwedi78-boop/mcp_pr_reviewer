@@ -39,7 +39,9 @@ def frames(output: str) -> list[Frame]:
     """Return the traceback frames in the order pytest printed them."""
     found: list[Frame] = []
     for match in FRAME_PATTERN.finditer(output):
-        found.append(Frame(file=match.group("file"), line=int(match.group("line")), function=match.group("function")))
+        found.append(Frame(file=match.group("file"),
+                           line=int(match.group("line")),
+                           function=match.group("function")))
     return found
 
 

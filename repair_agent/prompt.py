@@ -4,7 +4,9 @@ TOOL_TEXT = """Tools, one JSON object per turn and nothing else:
 {"tool": "list_files", "reason": "..."}
 {"tool": "read_file", "path": "calc.py", "reason": "..."}
 {"tool": "run_tests", "target": "tests/test_calc.py::test_add", "reason": "..."}
-{"tool": "propose_patch", "file": "calc.py", "function": "add", "replacement": "def add(a: int, b: int) -> int:\\n    return a + b\\n", "reason": "..."}
+{"tool": "propose_patch", "file": "calc.py", "function": "add",
+ "replacement": "def add(a: int, b: int) -> int:\\n    return a + b\\n",
+ "reason": "..."}
 
 Rules:
 - Put your hypothesis for the cause in the reason field before you propose any patch.

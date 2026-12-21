@@ -1,17 +1,11 @@
-"""The one place that talks to a model provider, in the shape her extraction client uses.
-
-One HTTP request per call, no SDK, no hidden retries. Providers are tried in order, and a
-429, a 5xx, a rejected key or a missing model moves to the next one instead of stopping the
-run. The loop only ever calls ask() and never learns which provider answered.
-
-Adding a provider is one builder function here and one line in providers_from_env.
-"""
+"""The one place that talks to a provider; the loop never learns which one answered."""
 import json
 import os
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Mapping, Optional, Tuple
 from urllib.request import Request, urlopen
 
+# A dead key or a busy provider moves on; a 400 stops where it was refused.
 FAILOVER_STATUSES = (401, 403, 404, 429, 500, 502, 503, 504)
 MAX_ERROR_CHARS = 300
 
